@@ -1,0 +1,56 @@
+name: Extract DEB and publish release
+on:
+  workflow_dispatch:
+    inputs:
+      deb_path:
+        description: 'Repository path to DEB (example: packages/MyTweak.deb)'
+        required: true
+        type: string
+      include_plist:
+        description: Include PLIST files in ZIP
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Extract package
+        env:
+          DEB_PATH: ${{ inputs.deb_path }}
+          INCLUDE_PLIST: ${{ inputs.include_plist }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$INCLUDE_PLIST" == true ]]; then args+=(--include-plist); fi
+          python3 scripts/extract_release.py -- "$DEB_PATH" "${args[@]}"
+          cd release
+          sha256sum -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extracted-deb
+          path: release/
+          if-no-files-found: error
+  publish:
+    needs: extract
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: extracted-deb
+          path: release
+      - name: Publish verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEB_PATH: ${{ inputs.deb_path }}
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum -c SHA256SUMS.txt)
+          tag="extract-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "DEB extraction $GITHUB_RUN_ID" --notes "Extracted from repository package: $DEB_PATH"
