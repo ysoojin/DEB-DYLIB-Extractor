@@ -3,11 +3,19 @@ on:
   workflow_dispatch:
     inputs:
       deb_path:
-        description: 'Repository path to DEB (example: packages/MyTweak.deb)'
+        description: '추출할 DEB 파일 선택'
         required: true
+        type: choice
+        options:
+          - 'packages/com.gh.fastx_2.0.1_iphoneos-arm.deb'
+          - '직접 입력 (새 파일)'
+        default: 'packages/com.gh.fastx_2.0.1_iphoneos-arm.deb'
+      custom_path:
+        description: '직접 입력 선택 시 packages/파일명.deb 입력'
+        required: false
         type: string
       include_plist:
-        description: Include PLIST files in ZIP
+        description: 'PLIST 파일 포함'
         type: boolean
         default: true
 permissions:
@@ -15,19 +23,37 @@ permissions:
 jobs:
   extract:
     runs-on: ubuntu-latest
+    outputs:
+      deb_path: ${{ steps.select.outputs.deb_path }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Resolve selected DEB
+        id: select
+        env:
+          SELECTION: ${{ inputs.deb_path }}
+          CUSTOM_PATH: ${{ inputs.custom_path }}
+        run: |
+          set -euo pipefail
+          path="$SELECTION"
+          if [[ "$path" == '직접 입력 (새 파일)' ]]; then path="$CUSTOM_PATH"; fi
+          if [[ "$path" != packages/*.deb || ! -f "$path" || -L "$path" || "$path" == *$'\n'* || "$path" == *$'\r'* ]]; then
+            echo '::error::Select an existing DEB file under packages/'
+            exit 1
+          fi
+          real=$(realpath -- "$path")
+          [[ "$real" == "$GITHUB_WORKSPACE/packages/"* ]] || exit 1
+          printf 'deb_path=%s\n' "$path" >> "$GITHUB_OUTPUT"
       - name: Extract package
         env:
-          DEB_PATH: ${{ inputs.deb_path }}
+          DEB_PATH: ${{ steps.select.outputs.deb_path }}
           INCLUDE_PLIST: ${{ inputs.include_plist }}
         run: |
           set -euo pipefail
           args=()
           if [[ "$INCLUDE_PLIST" == true ]]; then args+=(--include-plist); fi
-          python3 scripts/extract_release.py -- "$DEB_PATH" "${args[@]}"
+          python3 scripts/extract_release.py "${args[@]}" -- "$DEB_PATH"
           cd release
           sha256sum -c SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
@@ -48,7 +74,7 @@ jobs:
       - name: Publish verified files
         env:
           GH_TOKEN: ${{ github.token }}
-          DEB_PATH: ${{ inputs.deb_path }}
+          DEB_PATH: ${{ needs.extract.outputs.deb_path }}
         run: |
           set -euo pipefail
           (cd release && sha256sum -c SHA256SUMS.txt)
